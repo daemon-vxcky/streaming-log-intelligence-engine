@@ -1,0 +1,72 @@
+name: AI Review & Auto-Merge to Develop
+
+on:
+  pull_request:
+    branches: [develop]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  ai-review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get PR diff
+        id: diff
+        run: |
+          git diff origin/${{ github.base_ref }}...HEAD > pr.diff
+          echo "diff_size=$(wc -c < pr.diff)" >> "$GITHUB_OUTPUT"
+
+      - name: Run Gemini AI Review
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.request, subprocess
+
+          diff = open("pr.diff").read()[:30000]
+          guidelines = open("REVIEW_GUIDELINES.md").read()
+          prompt = f"{guidelines}\n\nReview this PR diff and return ONLY valid JSON matching the schema above.\n\nDIFF:\n{diff}"
+
+          url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={os.environ['GEMINI_API_KEY']}"
+          payload = json.dumps({
+              "contents": [{"parts": [{"text": prompt}]}],
+              "generationConfig": {"responseMimeType": "application/json"}
+          }).encode()
+
+          req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+          with urllib.request.urlopen(req) as resp:
+              data = json.loads(resp.read().decode())
+
+          result = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
+          verdict = result.get("verdict", "REQUEST_CHANGES")
+          summary = result.get("summary", "")
+          nits = result.get("nits", [])
+
+          comment = f"### AI Review Verdict: **{verdict}**\n\n{summary}\n"
+          if nits:
+              comment += "\n**Nits:**\n" + "\n".join(f"- {n}" for n in nits)
+
+          subprocess.run(["gh", "pr", "comment", os.environ["PR_NUMBER"], "--body", comment], check=True)
+
+          if verdict == "APPROVE_WITH_NITS" and nits:
+              issue_body = f"Follow-up nits from PR #{os.environ['PR_NUMBER']}:\n\n" + "\n".join(f"- [ ] {n}" for n in nits)
+              subprocess.run(["gh", "issue", "create", "--title", f"Cleanup nits from PR #{os.environ['PR_NUMBER']}", "--body", issue_body], check=True)
+
+          if verdict == "REQUEST_CHANGES":
+              raise SystemExit(1)
+          EOF
+
+      - name: Auto-merge PR into develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr merge ${{ github.event.pull_request.number }} --squash --auto

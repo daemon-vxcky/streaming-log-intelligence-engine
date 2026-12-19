@@ -1,0 +1,72 @@
+name: Scheduled Promotions (Staging & Prod)
+
+on:
+  schedule:
+    # Mon-Fri 6:30 AM IST -> promote develop to staging
+    - cron: "30 6 * * 1-5"
+      timezone: "Asia/Kolkata"
+    # Monday 6:30 AM IST -> promote staging to main (prod)
+    - cron: "30 6 * * 1"
+      timezone: "Asia/Kolkata"
+  workflow_dispatch: # Lets you test manually anytime
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide promotion target
+        id: plan
+        run: |
+          DAY=$(TZ=Asia/Kolkata date +%u) # 1 = Monday ... 5 = Friday
+          echo "day=$DAY" >> "$GITHUB_OUTPUT"
+
+          # Check develop -> staging
+          S_DIFF=$(git rev-list --count origin/staging..origin/develop)
+          echo "staging_diff=$S_DIFF" >> "$GITHUB_OUTPUT"
+
+          # Check staging -> main (only on Monday)
+          if [ "$DAY" -eq 1 ]; then
+            P_DIFF=$(git rev-list --count origin/main..origin/staging)
+          else
+            P_DIFF=0
+          fi
+          echo "prod_diff=$P_DIFF" >> "$GITHUB_OUTPUT"
+
+      - name: Promote develop -> staging
+        if: steps.plan.outputs.staging_diff != '0'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout staging
+          git merge --no-ff origin/develop -m "chore(release): auto-promote develop to staging"
+          git push origin staging
+
+      - name: Promote staging -> main (Prod, Mondays only)
+        if: steps.plan.outputs.day == '1' && steps.plan.outputs.prod_diff != '0'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout main
+          git merge --no-ff origin/staging -m "chore(release): weekly promote staging to main"
+          git push origin main
+
+      - name: Email if no promotion today
+        if: steps.plan.outputs.staging_diff == '0' && steps.plan.outputs.prod_diff == '0'
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.EMAIL_USER }}
+          password: ${{ secrets.EMAIL_PASS }}
+          subject: "No promotion today — streaming-log-intelligence-engine"
+          to: ${{ secrets.EMAIL_TO }}
+          from: "GitHub Actions <${{ secrets.EMAIL_USER }}>"
+          body: "No new commits were found to promote to staging or main today at 6:30 AM IST."
