@@ -3,7 +3,7 @@ name: Scheduled Promotions (Staging & Prod)
 on:
   schedule:
     # Mon-Fri 4:32 PM IST (11:02 UTC) -> promote develop to staging
-    - cron: "2 11 * * 1-5"
+    - cron: "12 11 * * 1-5"
     # Monday 7:23 PM IST (13:53 UTC) -> promote staging to main (prod)
     - cron: "53 13 * * 1"
   workflow_dispatch:
