@@ -37,7 +37,7 @@ jobs:
           guidelines = open("REVIEW_GUIDELINES.md").read()
           prompt = f"{guidelines}\n\nReview this PR diff and return ONLY valid JSON matching the schema above.\n\nDIFF:\n{diff}"
 
-          url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={os.environ['GEMINI_API_KEY']}"
+          url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={os.environ['GEMINI_API_KEY']}"
           payload = json.dumps({
               "contents": [{"parts": [{"text": prompt}]}],
               "generationConfig": {"responseMimeType": "application/json"}
