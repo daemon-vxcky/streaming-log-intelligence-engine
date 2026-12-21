@@ -2,11 +2,20 @@ name: Scheduled Promotions (Staging & Prod)
 
 on:
   schedule:
-    # Mon-Fri 1:15 PM IST (07:45 UTC) -> promote develop to staging
-    - cron: "45 7 * * 1-5"
-    # Monday 2:15 PM IST (08:45 UTC) -> promote staging to main (prod)
-    - cron: "45 8 * * 1"
-  workflow_dispatch: # Lets you test manually anytime
+    # Mon-Fri 4:32 PM IST (11:02 UTC) -> promote develop to staging
+    - cron: "2 11 * * 1-5"
+    # Monday 7:23 PM IST (13:53 UTC) -> promote staging to main (prod)
+    - cron: "53 13 * * 1"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Manual promotion target"
+        required: true
+        default: "staging"
+        type: choice
+        options:
+          - staging
+          - prod
 
 permissions:
   contents: write
@@ -23,57 +32,49 @@ jobs:
       - name: Decide promotion target
         id: plan
         run: |
-          DAY=$(TZ=Asia/Kolkata date +%u) # 1 = Monday ... 5 = Friday
-          echo "day=$DAY" >> "$GITHUB_OUTPUT"
-
-          # Check develop -> staging
-          S_DIFF=$(git rev-list --count origin/staging..origin/develop)
-          echo "staging_diff=$S_DIFF" >> "$GITHUB_OUTPUT"
-
-          # Check staging -> main (only on Monday)
-          if [ "$DAY" -eq 1 ]; then
-            P_DIFF=$(git rev-list --count origin/main..origin/staging)
+          if [ "${{ github.event.schedule }}" == "53 13 * * 1" ] || [ "${{ inputs.target }}" == "prod" ]; then
+            echo "mode=prod" >> "$GITHUB_OUTPUT"
+            DIFF=$(git rev-list --count origin/main..origin/staging)
           else
-            P_DIFF=0
+            echo "mode=staging" >> "$GITHUB_OUTPUT"
+            DIFF=$(git rev-list --count origin/staging..origin/develop)
           fi
-          echo "prod_diff=$P_DIFF" >> "$GITHUB_OUTPUT"
+          echo "diff=$DIFF" >> "$GITHUB_OUTPUT"
 
       - name: Promote develop -> staging (via PR)
-        if: steps.plan.outputs.staging_diff != '0'
+        if: steps.plan.outputs.mode == 'staging' && steps.plan.outputs.diff != '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          PR_URL=$(gh pr create \
+          gh pr create \
             --base staging \
             --head develop \
             --title "chore(release): auto-promote develop to staging" \
-            --body "Automated promotion from \`develop\` to \`staging\`." 2>&1) || true
-          echo "$PR_URL"
-          gh pr merge develop --squash --auto || gh pr merge develop --squash
+            --body "Automated promotion from \`develop\` to \`staging\`." || true
+          gh pr merge develop --merge --auto || gh pr merge develop --merge
 
       - name: Promote staging -> main (via PR, Mondays only)
-        if: steps.plan.outputs.day == '1' && steps.plan.outputs.prod_diff != '0'
+        if: steps.plan.outputs.mode == 'prod' && steps.plan.outputs.diff != '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          PR_URL=$(gh pr create \
+          gh pr create \
             --base main \
             --head staging \
             --title "chore(release): weekly promote staging to main" \
-            --body "Automated weekly promotion from \`staging\` to \`main\`." 2>&1) || true
-          echo "$PR_URL"
-          gh pr merge staging --squash --auto || gh pr merge staging --squash
+            --body "Automated weekly promotion from \`staging\` to \`main\`." || true
+          gh pr merge staging --merge --auto || gh pr merge staging --merge
 
       - name: Email if no promotion today
-        if: steps.plan.outputs.staging_diff == '0' && steps.plan.outputs.prod_diff == '0'
+        if: steps.plan.outputs.diff == '0'
         uses: dawidd6/action-send-mail@v3
         with:
-          server_address: smtp.gmail.com
+          server_address: gmail.com
           server_port: 465
           secure: true
           username: ${{ secrets.EMAIL_USER }}
           password: ${{ secrets.EMAIL_PASS }}
-          subject: "No promotion today — streaming-log-intelligence-engine"
+          subject: "No promotion today (${{ steps.plan.outputs.mode }}) — streaming-log-intelligence-engine"
           to: ${{ secrets.EMAIL_TO }}
           from: "GitHub Actions <${{ secrets.EMAIL_USER }}>"
-          body: "No new commits were found to promote to staging or main today."
+          body: "No new commits were found to promote for ${{ steps.plan.outputs.mode }} today."
