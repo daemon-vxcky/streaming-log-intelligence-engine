@@ -10,12 +10,22 @@ permissions:
 
 jobs:
   delete-branch:
-    if: github.event.pull_request.merged == true
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref != 'develop' &&
+      github.event.pull_request.head.ref != 'staging' &&
+      github.event.pull_request.head.ref != 'main'
     runs-on: ubuntu-latest
     steps:
       - name: Delete head branch
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          REPO: ${{ github.repository }}
         run: |
-          BRANCH="${{ github.event.pull_request.head.ref }}"
-          gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/${BRANCH}" || true
+          if gh api "repos/${REPO}/git/refs/heads/${HEAD_REF}" >/dev/null 2>&1; then
+            gh api -X DELETE "repos/${REPO}/git/refs/heads/${HEAD_REF}"
+          else
+            echo "Branch ref refs/heads/${HEAD_REF} already gone; skipping."
+          fi

@@ -2,11 +2,13 @@ name: Scheduled Promotions (Staging & Prod)
 
 on:
   schedule:
-    # Mon-Fri 12:30 PM IST (07:00 UTC) -> promote develop to staging
-    - cron: "0 7 * * 1-5"
-    # Monday 1:30 PM IST (08:00 UTC) -> promote staging to main
-    - cron: "0 8 * * 1"
-  workflow_dispatch:
+    # Mon-Fri 1:15 PM IST -> promote develop to staging
+    - cron: "45 7 * * 1-5"
+      timezone: "Asia/Kolkata"
+    # Monday 2:15 PM IST -> promote staging to main (prod)
+    - cron: "45 8 * * 1"
+      timezone: "Asia/Kolkata"
+  workflow_dispatch: # Lets you test manually anytime
 
 permissions:
   contents: write
@@ -15,16 +17,8 @@ jobs:
   promote:
     runs-on: ubuntu-latest
     steps:
-      - name: Generate GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.GH_APP_ID }}
-          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-
       - uses: actions/checkout@v4
         with:
-          token: ${{ steps.app-token.outputs.token }}
           fetch-depth: 0
 
       - name: Decide promotion target
@@ -33,9 +27,11 @@ jobs:
           DAY=$(TZ=Asia/Kolkata date +%u) # 1 = Monday ... 5 = Friday
           echo "day=$DAY" >> "$GITHUB_OUTPUT"
 
+          # Check develop -> staging
           S_DIFF=$(git rev-list --count origin/staging..origin/develop)
           echo "staging_diff=$S_DIFF" >> "$GITHUB_OUTPUT"
 
+          # Check staging -> main (only on Monday)
           if [ "$DAY" -eq 1 ]; then
             P_DIFF=$(git rev-list --count origin/main..origin/staging)
           else
@@ -47,8 +43,8 @@ jobs:
         if: steps.plan.outputs.staging_diff != '0'
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B staging origin/staging
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout staging
           git merge --no-ff origin/develop -m "chore(release): auto-promote develop to staging"
           git push origin staging
 
@@ -56,8 +52,8 @@ jobs:
         if: steps.plan.outputs.day == '1' && steps.plan.outputs.prod_diff != '0'
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B main origin/main
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout main
           git merge --no-ff origin/staging -m "chore(release): weekly promote staging to main"
           git push origin main
 
