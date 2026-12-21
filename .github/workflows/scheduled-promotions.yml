@@ -2,16 +2,15 @@ name: Scheduled Promotions (Staging & Prod)
 
 on:
   schedule:
-    # Mon-Fri 6:30 AM IST -> promote develop to staging
-    - cron: "30 6 * * 1-5"
-      timezone: "Asia/Kolkata"
-    # Monday 6:30 AM IST -> promote staging to main (prod)
-    - cron: "30 6 * * 1"
-      timezone: "Asia/Kolkata"
+    # Mon-Fri 1:15 PM IST (07:45 UTC) -> promote develop to staging
+    - cron: "45 7 * * 1-5"
+    # Monday 2:15 PM IST (08:45 UTC) -> promote staging to main (prod)
+    - cron: "45 8 * * 1"
   workflow_dispatch: # Lets you test manually anytime
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   promote:
@@ -39,23 +38,31 @@ jobs:
           fi
           echo "prod_diff=$P_DIFF" >> "$GITHUB_OUTPUT"
 
-      - name: Promote develop -> staging
+      - name: Promote develop -> staging (via PR)
         if: steps.plan.outputs.staging_diff != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout staging
-          git merge --no-ff origin/develop -m "chore(release): auto-promote develop to staging"
-          git push origin staging
+          PR_URL=$(gh pr create \
+            --base staging \
+            --head develop \
+            --title "chore(release): auto-promote develop to staging" \
+            --body "Automated promotion from \`develop\` to \`staging\`." 2>&1) || true
+          echo "$PR_URL"
+          gh pr merge develop --squash --auto || gh pr merge develop --squash
 
-      - name: Promote staging -> main (Prod, Mondays only)
+      - name: Promote staging -> main (via PR, Mondays only)
         if: steps.plan.outputs.day == '1' && steps.plan.outputs.prod_diff != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout main
-          git merge --no-ff origin/staging -m "chore(release): weekly promote staging to main"
-          git push origin main
+          PR_URL=$(gh pr create \
+            --base main \
+            --head staging \
+            --title "chore(release): weekly promote staging to main" \
+            --body "Automated weekly promotion from \`staging\` to \`main\`." 2>&1) || true
+          echo "$PR_URL"
+          gh pr merge staging --squash --auto || gh pr merge staging --squash
 
       - name: Email if no promotion today
         if: steps.plan.outputs.staging_diff == '0' && steps.plan.outputs.prod_diff == '0'
@@ -69,4 +76,4 @@ jobs:
           subject: "No promotion today — streaming-log-intelligence-engine"
           to: ${{ secrets.EMAIL_TO }}
           from: "GitHub Actions <${{ secrets.EMAIL_USER }}>"
-          body: "No new commits were found to promote to staging or main today at 6:30 AM IST."
+          body: "No new commits were found to promote to staging or main today."
