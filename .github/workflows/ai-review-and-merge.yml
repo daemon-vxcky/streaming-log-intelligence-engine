@@ -31,7 +31,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           python3 - <<'EOF'
-          import json, os, urllib.request, subprocess
+          import json, os, time, urllib.error, urllib.request, subprocess
 
           diff = open("pr.diff").read()[:30000]
           guidelines = open("REVIEW_GUIDELINES.md").read()
@@ -44,8 +44,21 @@ jobs:
           }).encode()
 
           req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-          with urllib.request.urlopen(req) as resp:
-              data = json.loads(resp.read().decode())
+
+          data = None
+          for attempt in range(3):
+              try:
+                  with urllib.request.urlopen(req, timeout=60) as resp:
+                      data = json.loads(resp.read().decode())
+                  break
+              except urllib.error.HTTPError as e:
+                  if e.code in (429, 500, 503) and attempt < 2:
+                      wait = 5 * (attempt + 1)
+                      print(f"Gemini returned HTTP {e.code}, retrying in {wait}s...")
+                      time.sleep(wait)
+                  else:
+                      print(e.read().decode())
+                      raise
 
           result = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
           verdict = result.get("verdict", "REQUEST_CHANGES")
@@ -66,7 +79,10 @@ jobs:
               raise SystemExit(1)
           EOF
 
-      - name: Auto-merge PR into develop
+      - name: Auto-merge PR and delete branch
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh pr merge ${{ github.event.pull_request.number }} --squash --auto
+        run: |
+          PR_NUM="${{ github.event.pull_request.number }}"
+          BRANCH="${{ github.event.pull_request.head.ref }}"
+          gh pr merge "$PR_NUM" --squash --delete-branch || (gh pr merge "$PR_NUM" --squash --auto && sleep 15 && gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/${BRANCH}" || true)
