@@ -113,11 +113,10 @@ jobs:
               raise SystemExit(1)
           EOF
 
-      - name: Auto-merge PR and delete branch
+      - name: Auto-merge PR into develop
         if: steps.diff.outputs.diff_size != '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           PR_NUM="${{ github.event.pull_request.number }}"
-          BRANCH="${{ github.event.pull_request.head.ref }}"
-          gh pr merge "$PR_NUM" --squash --delete-branch || (gh pr merge "$PR_NUM" --squash --auto && sleep 15 && gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/${BRANCH}" || true)
+          gh pr merge "$PR_NUM" --squash --delete-branch || gh pr merge "$PR_NUM" --squash --auto
