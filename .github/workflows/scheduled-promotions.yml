@@ -3,7 +3,7 @@ name: Scheduled Promotions (Staging & Prod)
 on:
   schedule:
     # Mon-Fri 6:30 AM IST -> promote develop to staging
-    - cron: "30 6 * * 1-5"
+    - cron: "27 12 * * 1-5"
       timezone: "Asia/Kolkata"
     # Monday 6:30 AM IST -> promote staging to main (prod)
     - cron: "30 6 * * 1"
