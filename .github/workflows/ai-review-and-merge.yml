@@ -32,7 +32,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           python3 - <<'EOF'
-          import json, os, time, urllib.error, urllib.request, subprocess
+          import json, os, urllib.error, urllib.request, subprocess
 
           with open("pr.diff", encoding="utf-8", errors="replace") as f:
               diff = f.read()[:30000]
@@ -45,7 +45,7 @@ jobs:
               f"DIFF:\n{diff}"
           )
 
-          url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
+          url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent"
           payload = json.dumps({
               "contents": [{"parts": [{"text": prompt}]}],
               "generationConfig": {"responseMimeType": "application/json"},
@@ -56,33 +56,25 @@ jobs:
               "x-goog-api-key": os.environ["GEMINI_API_KEY"],
           }
 
-          data = None
-          max_attempts = 4
-          for attempt in range(max_attempts):
-              req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
-              try:
-                  with urllib.request.urlopen(req, timeout=150) as resp:
-                      data = json.loads(resp.read().decode("utf-8"))
-                  break
-              except urllib.error.HTTPError as e:
-                  body = e.read().decode("utf-8", errors="replace")
-                  if e.code in (429, 500, 502, 503, 504) and attempt < max_attempts - 1:
-                      wait = 5 * (attempt + 1)
-                      print(f"Gemini returned HTTP {e.code}, retrying in {wait}s...")
-                      time.sleep(wait)
-                  else:
-                      print(f"HTTP {e.code}: {body}")
-                      raise
-              except (TimeoutError, urllib.error.URLError) as e:
-                  if attempt < max_attempts - 1:
-                      wait = 5 * (attempt + 1)
-                      print(f"Gemini timeout/network error ({e}), retrying in {wait}s...")
-                      time.sleep(wait)
-                  else:
-                      raise
-
-          if data is None:
-              raise RuntimeError("Gemini API returned no response after retries")
+          req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+          try:
+              with urllib.request.urlopen(req, timeout=150) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as e:
+              body = e.read().decode("utf-8", errors="replace")
+              print(f"HTTP {e.code}: {body[:300]}")
+              if e.code in (429, 500, 502, 503, 504):
+                  msg = (
+                      f"### AI Review: **SKIPPED (HTTP {e.code})**\n\n"
+                      "Gemini API is temporarily rate-limited or unavailable. "
+                      "Skipping automated review so this PR isn't blocked."
+                  )
+                  subprocess.run(
+                      ["gh", "pr", "comment", os.environ["PR_NUMBER"], "--body", msg],
+                      check=True,
+                  )
+                  raise SystemExit(0)
+              raise
 
           raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
           result = json.loads(raw_text)
