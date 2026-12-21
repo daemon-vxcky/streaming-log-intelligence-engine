@@ -2,13 +2,11 @@ name: Scheduled Promotions (Staging & Prod)
 
 on:
   schedule:
-    # Mon-Fri 12:27 PM IST -> promote develop to staging
-    - cron: "27 12 * * 1-5"
-      timezone: "Asia/Kolkata"
-    # Monday 6:30 AM IST -> promote staging to main (prod)
-    - cron: "30 6 * * 1"
-      timezone: "Asia/Kolkata"
-  workflow_dispatch: # Lets you test manually anytime
+    # Mon-Fri 12:00 PM IST (06:30 UTC) -> promote develop to staging
+    - cron: "30 6 * * 1-5"
+    # Monday 1:00 PM IST (07:30 UTC) -> promote staging to main
+    - cron: "30 7 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: write
