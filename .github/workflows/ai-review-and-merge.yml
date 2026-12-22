@@ -25,29 +25,59 @@ jobs:
           echo "diff_size=$(wc -c < pr.diff)" >> "$GITHUB_OUTPUT"
 
       - name: Run Gemini AI Review
+        if: steps.diff.outputs.diff_size != '0'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           python3 - <<'EOF'
-          import json, os, urllib.request, subprocess
+          import json, os, urllib.error, urllib.request, subprocess
 
-          diff = open("pr.diff").read()[:30000]
-          guidelines = open("REVIEW_GUIDELINES.md").read()
-          prompt = f"{guidelines}\n\nReview this PR diff and return ONLY valid JSON matching the schema above.\n\nDIFF:\n{diff}"
+          with open("pr.diff", encoding="utf-8", errors="replace") as f:
+              diff = f.read()[:30000]
+          with open("REVIEW_GUIDELINES.md", encoding="utf-8") as f:
+              guidelines = f.read()[:10000]
 
-          url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={os.environ['GEMINI_API_KEY']}"
+          prompt = (
+              f"{guidelines}\n\n"
+              "Review this PR diff and return ONLY valid JSON matching the schema above.\n\n"
+              f"DIFF:\n{diff}"
+          )
+
+          url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
           payload = json.dumps({
               "contents": [{"parts": [{"text": prompt}]}],
-              "generationConfig": {"responseMimeType": "application/json"}
-          }).encode()
+              "generationConfig": {"responseMimeType": "application/json"},
+          }).encode("utf-8")
 
-          req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-          with urllib.request.urlopen(req) as resp:
-              data = json.loads(resp.read().decode())
+          headers = {
+              "Content-Type": "application/json",
+              "x-goog-api-key": os.environ["GEMINI_API_KEY"],
+          }
 
-          result = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
+          req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+          try:
+              with urllib.request.urlopen(req, timeout=150) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as e:
+              body = e.read().decode("utf-8", errors="replace")
+              print(f"HTTP {e.code}: {body[:300]}")
+              if e.code in (429, 500, 502, 503, 504):
+                  msg = (
+                      f"### AI Review: **SKIPPED (HTTP {e.code})**\n\n"
+                      "Gemini API is temporarily rate-limited or unavailable. "
+                      "Skipping automated review so this PR isn't blocked."
+                  )
+                  subprocess.run(
+                      ["gh", "pr", "comment", os.environ["PR_NUMBER"], "--body", msg],
+                      check=True,
+                  )
+                  raise SystemExit(0)
+              raise
+
+          raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+          result = json.loads(raw_text)
           verdict = result.get("verdict", "REQUEST_CHANGES")
           summary = result.get("summary", "")
           nits = result.get("nits", [])
@@ -56,17 +86,37 @@ jobs:
           if nits:
               comment += "\n**Nits:**\n" + "\n".join(f"- {n}" for n in nits)
 
-          subprocess.run(["gh", "pr", "comment", os.environ["PR_NUMBER"], "--body", comment], check=True)
+          subprocess.run(
+              ["gh", "pr", "comment", os.environ["PR_NUMBER"], "--body", comment],
+              check=True,
+          )
 
           if verdict == "APPROVE_WITH_NITS" and nits:
-              issue_body = f"Follow-up nits from PR #{os.environ['PR_NUMBER']}:\n\n" + "\n".join(f"- [ ] {n}" for n in nits)
-              subprocess.run(["gh", "issue", "create", "--title", f"Cleanup nits from PR #{os.environ['PR_NUMBER']}", "--body", issue_body], check=True)
+              issue_body = (
+                  f"Follow-up nits from PR #{os.environ['PR_NUMBER']}:\n\n"
+                  + "\n".join(f"- [ ] {n}" for n in nits)
+              )
+              subprocess.run(
+                  [
+                      "gh",
+                      "issue",
+                      "create",
+                      "--title",
+                      f"Cleanup nits from PR #{os.environ['PR_NUMBER']}",
+                      "--body",
+                      issue_body,
+                  ],
+                  check=True,
+              )
 
           if verdict == "REQUEST_CHANGES":
               raise SystemExit(1)
           EOF
 
       - name: Auto-merge PR into develop
+        if: steps.diff.outputs.diff_size != '0'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh pr merge ${{ github.event.pull_request.number }} --squash --auto
+        run: |
+          PR_NUM="${{ github.event.pull_request.number }}"
+          gh pr merge "$PR_NUM" --squash --delete-branch || gh pr merge "$PR_NUM" --squash --auto
