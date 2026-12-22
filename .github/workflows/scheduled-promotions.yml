@@ -1,28 +1,83 @@
-name: Scheduled Promotions - Scheduler Test
+name: Scheduled Promotions (Staging & Prod)
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"
-
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Promotion target"
+        required: true
+        default: "staging"
+        type: choice
+        options:
+          - staging
+          - prod
 
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
 
 jobs:
-  scheduler-test:
+  promote:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Confirm automatic trigger
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide promotion target
+        id: plan
         run: |
-          echo "=================================="
-          echo "SCHEDULER TEST SUCCESSFUL"
-          echo "=================================="
-          echo "Event: ${{ github.event_name }}"
-          echo "Schedule: ${{ github.event.schedule }}"
-          echo "Repository: ${{ github.repository }}"
-          echo "Branch: ${{ github.ref }}"
-          echo "UTC Time:"
-          date -u
-          echo "=================================="
+          if [ "${{ inputs.target }}" = "prod" ]; then
+            echo "mode=prod" >> "$GITHUB_OUTPUT"
+            DIFF=$(git rev-list --count origin/main..origin/staging)
+          else
+            echo "mode=staging" >> "$GITHUB_OUTPUT"
+            DIFF=$(git rev-list --count origin/staging..origin/develop)
+          fi
+          echo "diff=$DIFF" >> "$GITHUB_OUTPUT"
+
+      - name: Promote develop -> staging (via PR)
+        if: steps.plan.outputs.mode == 'staging' && steps.plan.outputs.diff != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PR_NUM=$(gh pr list --base staging --head develop --state open --json number --jq '.[0].number // empty')
+          if [ -z "$PR_NUM" ]; then
+            PR_URL=$(gh pr create \
+              --base staging \
+              --head develop \
+              --title "chore(release): auto-promote develop to staging" \
+              --body "Automated promotion from \`develop\` to \`staging\`.")
+            PR_NUM="${PR_URL##*/}"
+          fi
+          gh pr merge "$PR_NUM" --merge || gh pr merge "$PR_NUM" --merge --auto
+
+      - name: Promote staging -> main (via PR)
+        if: steps.plan.outputs.mode == 'prod' && steps.plan.outputs.diff != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PR_NUM=$(gh pr list --base main --head staging --state open --json number --jq '.[0].number // empty')
+          if [ -z "$PR_NUM" ]; then
+            PR_URL=$(gh pr create \
+              --base main \
+              --head staging \
+              --title "chore(release): weekly promote staging to main" \
+              --body "Automated weekly promotion from \`staging\` to \`main\`.")
+            PR_NUM="${PR_URL##*/}"
+          fi
+          gh pr merge "$PR_NUM" --merge || gh pr merge "$PR_NUM" --merge --auto
+
+      - name: Email if no promotion today
+        if: steps.plan.outputs.diff == '0'
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.EMAIL_USER }}
+          password: ${{ secrets.EMAIL_PASS }}
+          subject: "No promotion today (${{ steps.plan.outputs.mode }}) — streaming-log-intelligence-engine"
+          to: ${{ secrets.EMAIL_TO }}
+          from: "GitHub Actions <${{ secrets.EMAIL_USER }}>"
+          body: "No new commits were found to promote for ${{ steps.plan.outputs.mode }} today."
